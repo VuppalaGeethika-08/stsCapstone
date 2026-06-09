@@ -1,0 +1,344 @@
+### **End-to-End Hazard Detection Project (Spring Boot + React + MySQL)**
+
+Here's the complete solution for the **Hazard Detection** feature in your application with **Spring Boot** and **React**, including **MySQL** database integration and **weather-based hazard detection**.
+
+---
+
+## **1. Database Schema (MySQL)**
+
+Create the `Hazards` table in your MySQL database to track hazards.
+
+```sql
+CREATE TABLE Hazards (
+    hazardId INT AUTO_INCREMENT PRIMARY KEY,
+    accountsId INT NOT NULL,
+    latitude DECIMAL(10, 8) NOT NULL,
+    longitude DECIMAL(11, 8) NOT NULL,
+    userType ENUM('engineer', 'user') NOT NULL,
+    hazardName VARCHAR(255) NOT NULL,
+    hazardSeverity ENUM('Low', 'Medium', 'High', 'Critical') NOT NULL,
+    imageUrl VARCHAR(2083),
+    status ENUM('ACTIVE', 'RESOLVED') NOT NULL DEFAULT 'ACTIVE',
+    detectedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_accounts FOREIGN KEY (accountsId) REFERENCES Accounts(ID)
+);
+```
+
+---
+
+## **2. Spring Boot - Backend**
+
+### **2.1. Models (Entity)**
+
+Define the `Hazards` entity in **Spring Boot**:
+
+```java
+import javax.persistence.*;
+import java.sql.Timestamp;
+
+@Entity
+public class Hazards {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Integer hazardId;
+    
+    @ManyToOne
+    @JoinColumn(name = "accountsId", referencedColumnName = "ID")
+    private Account account;
+
+    private Double latitude;
+    private Double longitude;
+    private String userType;
+    private String hazardName;
+    private String hazardSeverity;
+    private String imageUrl;
+    
+    private String status;
+    private Timestamp detectedAt;
+
+    // Getters and Setters
+}
+```
+
+### **2.2. Repository**
+
+Create a repository to interact with the `Hazards` table:
+
+```java
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+
+public interface HazardsRepository extends JpaRepository<Hazards, Integer> {
+
+    List<Hazards> findByStatus(String status);
+
+    @Modifying
+    @Transactional
+    @Query("DELETE FROM Hazards h WHERE h.status = 'RESOLVED' AND h.detectedAt < NOW() - INTERVAL 1 HOUR")
+    void deleteResolvedHazardsOlderThanOneHour();
+}
+```
+
+### **2.3. Service Layer**
+
+Implement the logic for detecting hazards and deleting resolved hazards:
+
+```java
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.util.List;
+
+@Service
+public class HazardCleanupService {
+
+    @Autowired
+    private HazardsRepository hazardsRepository;
+
+    @Autowired
+    private WeatherService weatherService;
+
+    // Run every hour
+    @Scheduled(fixedRate = 3600000)
+    public void removeResolvedHazards() {
+        List<Hazards> activeHazards = hazardsRepository.findByStatus("ACTIVE");
+
+        for (Hazards hazard : activeHazards) {
+            WeatherResponse weather = weatherService.getWeather(hazard.getLatitude(), hazard.getLongitude());
+
+            if (!isHazardous(weather)) {
+                hazard.setStatus("RESOLVED");
+                hazardsRepository.save(hazard);
+            }
+        }
+
+        hazardsRepository.deleteResolvedHazardsOlderThanOneHour();
+    }
+
+    private boolean isHazardous(WeatherResponse weather) {
+        return weather.getWind().getSpeed() > 50 || weather.getMain().getTemp() < 0 ||
+               weather.getWeather().get(0).getMain().equalsIgnoreCase("Storm");
+    }
+}
+```
+
+### **2.4. Weather API Service**
+
+This service fetches weather data from an external API:
+
+```java
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
+
+@Service
+public class WeatherService {
+
+    private final String API_URL = "https://api.openweathermap.org/data/2.5/weather?lat={lat}&lon={lon}&appid={API_KEY}";
+
+    public WeatherResponse getWeather(Double latitude, Double longitude) {
+        RestTemplate restTemplate = new RestTemplate();
+        return restTemplate.getForObject(API_URL, WeatherResponse.class, latitude, longitude, "your_api_key");
+    }
+}
+```
+
+### **2.5. Weather Response Model**
+
+Model to parse the weather API response:
+
+```java
+public class WeatherResponse {
+    private Main main;
+    private Wind wind;
+    private List<Weather> weather;
+
+    // Getters and Setters
+
+    public static class Main {
+        private double temp;
+
+        // Getters and Setters
+    }
+
+    public static class Wind {
+        private double speed;
+
+        // Getters and Setters
+    }
+
+    public static class Weather {
+        private String main;
+
+        // Getters and Setters
+    }
+}
+```
+
+### **2.6. Scheduled Task Configuration**
+
+Make sure to enable scheduling in your application:
+
+```java
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+@SpringBootApplication
+@EnableScheduling
+public class HazardDetectionApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(HazardDetectionApplication.class, args);
+    }
+}
+```
+
+---
+
+## **3. React - Frontend**
+
+### **3.1. Notification Component**
+
+In React, create a component that displays pop-up notifications for hazards.
+
+```javascript
+import React, { useEffect, useState } from 'react';
+
+function HazardNotification({ hazard }) {
+    const [showNotification, setShowNotification] = useState(false);
+
+    useEffect(() => {
+        if (hazard.status === 'ACTIVE') {
+            setShowNotification(true);
+        }
+    }, [hazard]);
+
+    return (
+        showNotification && (
+            <div className="notification">
+                <p>Hazard detected: {hazard.hazardName}</p>
+                <p>Severity: {hazard.hazardSeverity}</p>
+            </div>
+        )
+    );
+}
+
+export default HazardNotification;
+```
+
+### **3.2. React Fetching Data from Backend**
+
+Create a component to fetch and display hazards:
+
+```javascript
+import React, { useState, useEffect } from 'react';
+import HazardNotification from './HazardNotification';
+
+function Dashboard() {
+    const [hazards, setHazards] = useState([]);
+
+    useEffect(() => {
+        fetch("/api/hazards")
+            .then(response => response.json())
+            .then(data => setHazards(data));
+    }, []);
+
+    return (
+        <div>
+            <h1>Dashboard</h1>
+            {hazards.map(hazard => (
+                <HazardNotification key={hazard.hazardId} hazard={hazard} />
+            ))}
+        </div>
+    );
+}
+
+export default Dashboard;
+```
+
+### **3.3. Backend API to Fetch Hazards**
+
+Create a REST API endpoint to fetch the hazards:
+
+```java
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+@RestController
+public class HazardController {
+
+    @Autowired
+    private HazardsRepository hazardsRepository;
+
+    @GetMapping("/api/hazards")
+    public List<Hazards> getHazards() {
+        return hazardsRepository.findAll();
+    }
+}
+```
+
+---
+
+## **4. Email Notifications**
+
+### **4.1. Email Service for Notifications**
+
+Send email notifications when hazards are detected:
+
+```java
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.stereotype.Service;
+
+@Service
+public class EmailService {
+
+    @Autowired
+    private JavaMailSender emailSender;
+
+    public void sendHazardNotification(String to, String subject, String body) {
+        SimpleMailMessage message = new SimpleMailMessage();
+        message.setTo(to);
+        message.setSubject(subject);
+        message.setText(body);
+        emailSender.send(message);
+    }
+}
+```
+
+Call this service to send notifications to **engineers** and **admins** when a hazard is detected.
+
+---
+
+### **5. Summary**
+
+- **Spring Boot Backend**:
+  - Model the `Hazards` table.
+  - Create services to check for hazardous conditions using a weather API.
+  - Automate deletion of resolved hazards.
+  - Set up scheduled tasks to run hourly.
+
+- **React Frontend**:
+  - Display pop-up notifications for detected hazards.
+  - Fetch and display hazards from the backend.
+  
+- **MySQL Database**:
+  - Store hazards and related information (latitude, longitude, severity, etc.).
+  
+- **Email Notifications**:
+  - Notify the **engineer** and **admin** via email when a hazard is detected at a location.
+
+---
+
+This setup will automatically detect hazards based on weather conditions, send notifications, and clean up resolved hazards after one hour. 
+
+Let me know if you need any further details or clarifications! 😊
